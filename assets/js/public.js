@@ -482,7 +482,9 @@ const PAGES = {
     const seasonById = new Map(seasons.map(s => [s.id, s]));
     const current = seasons.find(s => s.isCurrent) || seasons[0];
     let activeType = normalizeResultType(qs("type") || "Liga");
-    let activeSeasonId = Number(qs("season")) || current.id;
+    // Ohne ?season in der Adresse entscheidet das Saison-Fenster des Bereichs
+    // (siehe chooseSeasonForType).
+    let activeSeasonId = Number(qs("season")) || null;
     let activeEntryId = Number(qs("table")) || null;
 
     const tablesFor = (type, seasonId) => sortResultEntries(
@@ -498,9 +500,16 @@ const PAGES = {
 
     if (!availableTypes.some(def => def.key === activeType)) activeType = availableTypes[0]?.key || "Liga";
 
+    // Welche Saison "läuft", hängt am Bereich: die Liga spielt ab dem Sommer in
+    // der neuen Saison, der Monatspokal wechselt erst im Dezember, weil die
+    // Pokale auf der Weihnachtsfeier übergeben werden. Deshalb zuerst das
+    // Saison-Fenster des Bereichs (seasonForDate), dann das Kennzeichen
+    // "aktuelle Saison" als Rückfall.
     function chooseSeasonForType(type, preferredSeasonId) {
       const options = seasonsForType(type);
+      const running = seasonForDate(seasons, type);
       return options.find(s => s.id === preferredSeasonId)?.id ||
+        (running ? options.find(s => s.id === running.id)?.id : null) ||
         options.find(s => s.id === current.id)?.id ||
         options[0]?.id ||
         null;
@@ -576,7 +585,7 @@ const PAGES = {
 
     typeSel.addEventListener("change", () => {
       activeType = typeSel.value;
-      activeSeasonId = chooseSeasonForType(activeType, current.id);
+      activeSeasonId = chooseSeasonForType(activeType, null);
       activeEntryId = null;
       refreshAll();
     });

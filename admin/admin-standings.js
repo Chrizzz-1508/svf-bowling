@@ -90,8 +90,17 @@ async function renderStandingsSection(content) {
         } catch (e) { toast(e.message, "err"); }
       }));
       list.querySelectorAll("[data-gesamt]").forEach(b => b.addEventListener("click", async () => {
-        if (!(await confirmDialog("Gesamtwertung", "Gesamtwertung dieser Saison aus den Monatstabellen neu berechnen?", "Neu berechnen", "Abbrechen"))) return;
-        try { await mpRebuildGesamt(Number(b.dataset.gesamt)); go("standings"); }
+        const sid = Number(b.dataset.gesamt);
+        // Bei abgeschlossenen Saisons warnen: die Gesamtwertung entsteht neu aus
+        // den Monatstabellen und kann dadurch von der veröffentlichten abweichen
+        // (Spiele/Schnitt/Handicap zählen nur noch gespielte Spiele).
+        const laufend = (seasonForDate(seasons, "Monatspokal") || {}).id;
+        const abgeschlossen = laufend !== sid;
+        const frage = abgeschlossen
+          ? `Die Monatspokal-Saison ${seasonName(sid)} läuft nicht mehr. Die Gesamtwertung wird komplett aus den Monatstabellen neu berechnet – Spiele, Schnitt und Handicap können sich dadurch von der veröffentlichten Tabelle unterscheiden. Trotzdem neu berechnen?`
+          : "Gesamtwertung dieser Saison aus den Monatstabellen neu berechnen?";
+        if (!(await confirmDialog("Gesamtwertung", frage, "Neu berechnen", "Abbrechen"))) return;
+        try { await mpRebuildGesamt(sid); go("standings"); }
         catch (e) { toast(e.message, "err"); }
       }));
       list.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", async () => {
@@ -571,8 +580,66 @@ function mpFmt2(n) { return (Math.round(n * 100) / 100).toFixed(2).replace(".", 
 // Pro-Spiel-Handicap zwischenrunden!). An den Spielzetteln + Online-Monatsdaten
 // verifiziert (Sabrina/Udo, u. a. Juni 133, Jan 176, März 146). Ungedeckelt.
 function mpHdcpRaw(avg) { return Math.max(0, Math.round((200 - avg) * 2.4)); }
-// Handicap aktuell (Gesamtwertung) – dieselbe Formel, bei 150 gedeckelt.
-function mpHdcp(avg) { return Math.min(150, mpHdcpRaw(avg)); }
+// "Handicap aktuell" der Gesamtwertung rechnet anders als das Monats-HDCP: hier
+// wird das Pro-Spiel-Handicap gerundet und dann mal drei genommen, und zwar aus
+// dem angezeigten (auf zwei Stellen gerundeten) Schnitt; gedeckelt bei 150.
+// An allen fünf vom Verein selbst gepflegten Gesamtwertungen bestätigt
+// (2018/19 bis 2024/25: 117 von 117 Zeilen) – die direkte Formel oben trifft
+// dort nur 16 von 27 Zeilen, in den Monatstabellen dagegen 184 von 187.
+function mpHdcp(avg) {
+  const schnitt = Math.round(avg * 100) / 100;
+  return Math.min(150, Math.max(0, Math.round((200 - schnitt) * 0.8)) * 3);
+}
+
+// Die an einem Spieltag tatsächlich gespielten Ergebnisse. Als gespielt gilt nur
+// ein Spiel mit einem Ergebnis über 0 – "0", "-" und leer bedeuten "nicht
+// angetreten" (so ist es in den Bestandsdaten erfasst). Grundlage für Schnitt,
+// Anzahl Spiele und das anteilige Handicap.
+// Hinweis: die Spalte "Schnitt" einer Monatstabelle bleibt bewusst Gesamt ÷ 3 –
+// so steht sie in allen Bestandsdaten. Nur das Handicap rechnet mit den
+// gespielten Spielen.
+function mpPlayedScores(v) {
+  return MP_GAME_KEYS.map(k => mpNum(v[k])).filter(n => !isNaN(n) && n > 0);
+}
+// Angerechnetes Handicap: das volle 3-Spiel-Handicap anteilig nach den
+// gespielten Spielen – wer nur 2 von 3 Spielen macht, bekommt zwei Drittel.
+// Es wird erst am Ende gerundet (nicht das Pro-Spiel-Handicap), damit es zu den
+// Bestandsdaten passt: 184 von 187 Monatszeilen 2025/26 und 179 von 183 aus
+// 2024/25 treffen damit exakt.
+function mpHdcpCredited(avg, played) {
+  if (isNaN(avg) || !played) return NaN;
+  const n = Math.min(played, MP_GAME_KEYS.length);
+  return Math.round(mpHdcpRaw(avg) * n / MP_GAME_KEYS.length);
+}
+// Woher das Handicap einer Zeile kommt: aus den bisherigen Monaten derselben
+// Saison – und wenn es die nicht gibt (erster Spieltag der Saison, neu
+// dazugekommene Spieler), aus den Spielen dieses Tages. Beides anschließend
+// anteilig nach gespielten Spielen. An den Bestandsdaten bestätigt: im Dezember
+// 2025 hatten alle 15 Spieler das Handicap aus den Spielen dieses Tages, ebenso
+// jeder Neueinsteiger der Folgemonate.
+function mpHdcpBasis(v, priorAvg) {
+  const played = mpPlayedScores(v);
+  if (!played.length) return null;
+  const name = (v.spieler_in || "").trim();
+  const prior = name && priorAvg ? priorAvg[name] : undefined;
+  const avg = prior !== undefined ? prior : played.reduce((a, n) => a + n, 0) / played.length;
+  return {
+    avg,
+    played: played.length,
+    origin: prior !== undefined ? "vormonate" : "spieltag",
+    credited: mpHdcpCredited(avg, played.length)
+  };
+}
+// Erklärtext für das automatisch gesetzte Handicap (Tooltip im Editor).
+function mpHdcpExplain(b) {
+  if (!b || isNaN(b.credited)) return "";
+  const src = b.origin === "vormonate" ? "Ø der Vormonate dieser Saison" : "Ø der Spiele dieses Spieltags";
+  const full = mpHdcpRaw(b.avg);
+  const part = b.played < MP_GAME_KEYS.length
+    ? `, davon ${b.played} von ${MP_GAME_KEYS.length} Spielen = ${b.credited}`
+    : "";
+  return `${src}: ${mpFmt2(b.avg)} → Handicap ${full}${part}. Zum Überschreiben einfach hineinschreiben.`;
+}
 function mpMonthName(title) {
   const raw = String(title || "").split("–").pop().trim();
   return MP_MONTHS.includes(raw) ? raw : null;
@@ -608,8 +675,15 @@ async function mpMonthMetas(seasonId, all) {
   all = all || await mpAllStandings();
   return all.filter(t => t.type === "Monatspokal" && t.seasonId === seasonId && mpMonthIndex(t.title) >= 0);
 }
-// Neueste Saison mit Monatspokal-Daten (sonst neueste überhaupt). seasons kommt neueste-zuerst.
+// Die laufende Monatspokal-Saison: das Fenster Dezember–November entscheidet
+// (siehe seasonForDate in api.js). Im Dezember ist das bereits die neue Saison,
+// auch wenn darin noch keine Tabelle liegt – und im September bis November noch
+// die alte, obwohl die Liga längst in der neuen spielt.
+// Ersatzweise (Saison ohne Jahreszahl im Namen): neueste Saison mit
+// Monatspokal-Daten, sonst die neueste überhaupt. seasons kommt neueste-zuerst.
 async function mpDefaultSeasonId(seasons) {
+  const running = seasonForDate(seasons, "Monatspokal");
+  if (running) return running.id;
   const all = await mpAllStandings().catch(() => []);
   const withMp = new Set(all.filter(t => t.type === "Monatspokal").map(t => t.seasonId));
   const found = seasons.find(s => withMp.has(s.id));
@@ -623,10 +697,11 @@ async function mpPriorAverages(seasonId, monthIdx, excludeId) {
     const full = await SVF.get(`/api/admin/standings/${meta.id}`);
     for (const r of full.rows || []) {
       const v = safeJson(r.valuesJson) || {};
-      const ges = mpNum(v.gesamt);
-      if (!v.spieler_in || isNaN(ges)) continue;
+      const played = mpPlayedScores(v);
+      if (!v.spieler_in || !played.length) continue;
       const c = cum[v.spieler_in] = cum[v.spieler_in] || { pins: 0, games: 0 };
-      c.pins += ges; c.games += 3;
+      c.pins += played.reduce((a, n) => a + n, 0);
+      c.games += played.length;
     }
   }
   const avg = {};
@@ -727,7 +802,15 @@ async function openMonatspokalEditor(existing, seasons) {
     monthIdx: isEdit ? mpMonthIndex(existing.title) : 0,
     subtitle: isEdit ? (existing.subtitle || "") : "",
     sortOrder: isEdit ? (existing.sortOrder || 0) : 0,
-    rows: isEdit ? (existing.rows || []).map(r => ({ values: safeJson(r.valuesJson) || {} })) : [],
+    // hdcpAuto: solange true, pflegt der Editor das Handicap selbst. Beim
+    // Bearbeiten einer gespeicherten Tabelle gelten vorhandene Handicaps als von
+    // Hand gesetzt, damit eine alte Tabelle beim Nachspeichern nicht still
+    // umgerechnet wird – „HDCP neu berechnen“ stellt die Automatik wieder her.
+    rows: isEdit ? (existing.rows || []).map(r => {
+      const values = safeJson(r.valuesJson) || {};
+      return { values, hdcpAuto: (values.hdcp || "") === "" };
+    }) : [],
+    priorAvg: {},
     players: []
   };
 
@@ -736,8 +819,9 @@ async function openMonatspokalEditor(existing, seasons) {
     <div id="mp-hint" class="hint" style="margin:.2rem 0 .6rem"></div>
     <div class="mp-tools" style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-bottom:.5rem">
       <span class="select-wrap"><select id="mp-add"><option value="">+ Spieler hinzufügen …</option></select></span>
-      <button type="button" class="btn btn-sm btn-neutral" id="mp-hdcp">HDCP aus Vormonaten berechnen</button>
+      <button type="button" class="btn btn-sm btn-neutral" id="mp-hdcp">HDCP neu berechnen</button>
     </div>
+    <div id="mp-hdcp-hint" class="hint" style="margin:0 0 .5rem"></div>
     <div style="overflow-x:auto"><table class="rows-table mp-table" id="mp-rows"></table></div>`;
 
   const m = openModal(isEdit ? "Monatspokal bearbeiten" : "Neuer Monatspokal", body,
@@ -747,6 +831,7 @@ async function openMonatspokalEditor(existing, seasons) {
   const hintBox = m.querySelector("#mp-hint");
   const rowsTable = m.querySelector("#mp-rows");
   const addSel = m.querySelector("#mp-add");
+  const hdcpHint = m.querySelector("#mp-hdcp-hint");
 
   // ---- DOM <-> Zustand ----
   function syncFromDom() {
@@ -755,7 +840,7 @@ async function openMonatspokalEditor(existing, seasons) {
       const values = {};
       tr.querySelectorAll("[data-key]").forEach(inp => values[inp.dataset.key] = inp.value.trim());
       // nicht editierbare, aber bereits vorhandene Werte (z. B. beim Bearbeiten) erhalten
-      return { values };
+      return { values, hdcpAuto: tr.dataset.auto !== "0" };
     });
   }
   function recompute() {
@@ -763,6 +848,19 @@ async function openMonatspokalEditor(existing, seasons) {
     const derived = trs.map(tr => {
       const v = {};
       tr.querySelectorAll("[data-key]").forEach(inp => v[inp.dataset.key] = inp.value.trim());
+      const hdcpInput = tr.querySelector('[data-key="hdcp"]');
+      if (tr.dataset.auto !== "0") {
+        // Vormonate dieser Saison, sonst die Spiele dieses Tages – anteilig
+        // nach gespielten Spielen. Läuft bei jedem Tastendruck mit.
+        const basis = mpHdcpBasis(v, state.priorAvg);
+        v.hdcp = basis && !isNaN(basis.credited) ? String(basis.credited) : "";
+        hdcpInput.value = v.hdcp;
+        hdcpInput.classList.add("mp-auto");
+        hdcpInput.title = mpHdcpExplain(basis) || "Das Handicap entsteht automatisch, sobald Ergebnisse eingetragen sind.";
+      } else {
+        hdcpInput.classList.remove("mp-auto");
+        hdcpInput.title = "Handicap von Hand gesetzt – „HDCP neu berechnen“ stellt die Automatik wieder her.";
+      }
       return mpDerive(v);
     });
     const rank = mpPlaces(derived);
@@ -774,9 +872,10 @@ async function openMonatspokalEditor(existing, seasons) {
       tr.querySelector('[data-calc="platz"]').textContent = rank[i] ? rank[i] + "." : "";
     });
   }
-  function rowHtml(v) {
+  function rowHtml(row) {
+    const v = row.values || {};
     const inp = (k, cls) => `<input data-key="${k}" value="${escapeHtml(v[k] || "")}" class="${cls}" ${cls === "mp-num" ? 'inputmode="numeric"' : ""}>`;
-    return `<tr>
+    return `<tr data-auto="${row.hdcpAuto === false ? "0" : "1"}">
       <td class="rownum" data-calc="platz"></td>
       <td>${inp("spieler_in", "mp-name")}</td>
       <td>${inp("1_spiel", "mp-num")}</td>
@@ -796,9 +895,17 @@ async function openMonatspokalEditor(existing, seasons) {
       <th>1.Spiel</th><th>2.Spiel</th><th>3.Spiel</th>
       <th>Gesamt</th><th>Schnitt</th><th>HDCP</th><th>Pins inkl. HDCP</th><th>Punkte</th><th></th>
     </tr></thead>`;
-    rowsTable.innerHTML = head + `<tbody>${state.rows.map(r => rowHtml(r.values)).join("")}</tbody>`;
+    rowsTable.innerHTML = head + `<tbody>${state.rows.map(r => rowHtml(r)).join("")}</tbody>`;
     rowsTable.querySelectorAll('input.mp-num, input.mp-name').forEach(inp =>
-      inp.addEventListener("input", recompute));
+      inp.addEventListener("input", () => {
+        // Wer selbst ins HDCP-Feld schreibt, schaltet die Automatik dieser Zeile
+        // ab; wer das Feld wieder leert, holt sie zurück.
+        if (inp.dataset.key === "hdcp") {
+          const tr = inp.closest("tr");
+          if (tr) tr.dataset.auto = inp.value.trim() === "" ? "1" : "0";
+        }
+        recompute();
+      }));
     rowsTable.querySelectorAll(".mp-del").forEach((b, i) => b.addEventListener("click", () => {
       syncFromDom(); state.rows.splice(i, 1); renderRows(); refreshAddSelect();
     }));
@@ -823,19 +930,47 @@ async function openMonatspokalEditor(existing, seasons) {
     addSel.value = "";
   });
 
-  // ---- HDCP aus Vormonaten ----
-  async function fillHdcp(silent) {
-    syncFromDom();
-    let avg;
-    try { avg = await mpPriorAverages(state.seasonId, state.monthIdx, state.tableId); }
-    catch (e) { if (!silent) toast(e.message, "err"); return; }
-    if (!Object.keys(avg).length) { if (!silent) toast("Keine Vormonate in dieser Saison – HDCP bitte manuell eintragen.", "err"); return; }
-    let n = 0;
-    state.rows.forEach(r => { const a = avg[r.values.spieler_in]; if (a !== undefined) { r.values.hdcp = String(mpHdcpRaw(a)); n++; } });
-    renderRows();
-    if (!silent) toast(`HDCP für ${n} Spieler aus den Vormonaten berechnet.`);
+  // ---- Handicap ----
+  // Schnitt der bisherigen Monate dieser Saison. Leer = erster Spieltag der
+  // Saison; dann entsteht jedes Handicap aus den Spielen dieses Tages.
+  async function loadPriorAverages(silent) {
+    try { state.priorAvg = await mpPriorAverages(state.seasonId, state.monthIdx, state.tableId); }
+    catch (e) { state.priorAvg = {}; if (!silent) toast(e.message, "err"); }
   }
-  m.querySelector("#mp-hdcp").addEventListener("click", () => fillHdcp(false));
+  function updateHdcpHint() {
+    const known = Object.keys(state.priorAvg || {}).length;
+    hdcpHint.textContent = known
+      ? `Handicap automatisch aus dem Schnitt der bisherigen Monate dieser Saison (${known} Spieler); wer dort noch nicht dabei war, bekommt es aus den Spielen dieses Spieltags. Weniger als 3 Spiele werden anteilig angerechnet.`
+      : `Erster Spieltag dieser Saison – jedes Handicap entsteht aus den Spielen dieses Tages (weniger als 3 Spiele anteilig). Ein von Hand eingetragener Wert bleibt stehen.`;
+  }
+  // Woher die Handicaps der aktuell angezeigten Zeilen kommen.
+  function hdcpSources() {
+    const out = { vormonate: 0, spieltag: 0, offen: 0, manuell: 0, anteilig: 0 };
+    rowsTable.querySelectorAll("tbody tr").forEach(tr => {
+      const v = {};
+      tr.querySelectorAll("[data-key]").forEach(inp => v[inp.dataset.key] = inp.value.trim());
+      if (tr.dataset.auto === "0") { out.manuell++; return; }
+      const basis = mpHdcpBasis(v, state.priorAvg);
+      if (!basis || isNaN(basis.credited)) { out.offen++; return; }
+      out[basis.origin]++;
+      if (basis.played < MP_GAME_KEYS.length) out.anteilig++;
+    });
+    return out;
+  }
+  async function recalcHdcp() {
+    syncFromDom();
+    const manual = state.rows.filter(r => r.hdcpAuto === false).length;
+    if (manual && !(await confirmDialog("HDCP neu berechnen",
+      `${manual} von Hand gesetzte Handicap-Werte werden dabei überschrieben. Fortfahren?`,
+      "Neu berechnen", "Abbrechen"))) return;
+    await loadPriorAverages(false);
+    state.rows.forEach(r => r.hdcpAuto = true);
+    renderRows();
+    updateHdcpHint();
+    const c = hdcpSources();
+    toast(`Handicap: ${c.vormonate} aus Vormonaten, ${c.spieltag} aus diesem Spieltag${c.anteilig ? `, ${c.anteilig} anteilig` : ""}${c.offen ? `, ${c.offen} noch ohne Ergebnis` : ""}.`);
+  }
+  m.querySelector("#mp-hdcp").addEventListener("click", recalcHdcp);
 
   // ---- Kopf (Saison/Monat) ----
   async function buildFlaggedRows() {
@@ -854,7 +989,7 @@ async function openMonatspokalEditor(existing, seasons) {
       headBox.innerHTML = `<div class="field" style="flex:1"><label>Saison</label>${seasonSelectHtml()}</div>`;
       bindSeasonSelect();
       hintBox.textContent = "Für diese Saison sind bereits alle 12 Monate angelegt – zum Ändern die Monatstabelle in der Liste „Bearbeiten“.";
-      rowsTable.innerHTML = ""; addSel.innerHTML = "";
+      rowsTable.innerHTML = ""; addSel.innerHTML = ""; hdcpHint.textContent = "";
       return;
     }
     let def = mpDefaultMonthIdx(seasonName, existingNames);
@@ -869,11 +1004,14 @@ async function openMonatspokalEditor(existing, seasons) {
     m.querySelector("#mp-month").addEventListener("change", async e => {
       state.monthIdx = Number(e.target.value);
       hintBox.textContent = `Titel: „Monatspokal – ${MP_MONTHS[state.monthIdx]}“ · ${seasonName}.`;
-      await fillHdcp(true);
+      await loadPriorAverages(true);
+      renderRows();
+      updateHdcpHint();
     });
+    await loadPriorAverages(true);
     state.rows = await buildFlaggedRows();
     renderRows(); refreshAddSelect();
-    await fillHdcp(true);
+    updateHdcpHint();
   }
   function seasonSelectHtml() {
     return `<span class="select-wrap"><select id="mp-season">${seasonsSorted.map(s =>
@@ -891,13 +1029,17 @@ async function openMonatspokalEditor(existing, seasons) {
   m.querySelector("#mp-save").addEventListener("click", async () => {
     syncFromDom();
     if (state.monthIdx == null || state.monthIdx < 0) { toast("Bitte einen Monat wählen.", "err"); return; }
-    const hasVals = r => MP_GAME_KEYS.some(k => (r.values[k] || "") !== "");
-    const kept = state.rows.filter(hasVals);
+    // Gewertet wird, wer mindestens ein Spiel gespielt hat; "0" und "-" zählen
+    // als nicht angetreten.
+    const kept = state.rows.filter(r => mpPlayedScores(r.values).length);
     const dropped = state.rows.length - kept.length;
     if (!kept.length) { toast("Kein Spieler hat Spiele eingetragen.", "err"); return; }
-    const go1 = await confirmDialog("Speichern",
-      `${kept.length} Spieler haben Werte${dropped ? ` – ${dropped} ohne Spiele werden entfernt` : ""}. Mit diesen Spielern fortfahren?`,
-      "Speichern", "Abbrechen");
+    const partial = kept.filter(r => mpPlayedScores(r.values).length < MP_GAME_KEYS.length);
+    const noHdcp = kept.filter(r => (r.values.hdcp || "") === "");
+    const lines = [`${kept.length} Spieler haben Werte${dropped ? ` – ${dropped} ohne Spiele werden entfernt` : ""}.`];
+    if (partial.length) lines.push(`${partial.length} mit weniger als 3 Spielen – deren Handicap ist anteilig angerechnet.`);
+    if (noHdcp.length) lines.push(`Ohne Handicap: ${noHdcp.map(r => r.values.spieler_in || "ohne Namen").join(", ")} – dort werden 0 Pins zugeschlagen.`);
+    const go1 = await confirmDialog("Speichern", lines.join(" ") + " Fortfahren?", "Speichern", "Abbrechen");
     if (!go1) return;
 
     const sortKey = await mpAskSort("punkte");
@@ -922,7 +1064,9 @@ async function openMonatspokalEditor(existing, seasons) {
       else await SVF.send("POST", "/api/admin/standings", payload);
       closeModal(m);
       toast("Monatspokal gespeichert.");
-      if (await confirmDialog("Gesamtwertung", "Gesamtwertung für diese Saison jetzt aktualisieren?", "Aktualisieren", "Später")) {
+      if (await confirmDialog("Gesamtwertung",
+        "Gesamtwertung dieser Saison jetzt aus den Monatstabellen erzeugen? Beim ersten Monat einer Saison wird sie dabei neu angelegt.",
+        "Jetzt erzeugen", "Später")) {
         await mpRebuildGesamt(state.seasonId);
       }
       go("standings");
@@ -938,7 +1082,9 @@ async function openMonatspokalEditor(existing, seasons) {
       <div class="field"><label>Monat</label><input type="text" value="${escapeHtml(MP_MONTHS[state.monthIdx] || "")}" disabled></div>`;
     hintBox.textContent = `„Monatspokal – ${MP_MONTHS[state.monthIdx]}“ · ${seasonName}`;
     bindSeasonSelect();
+    await loadPriorAverages(true);
     renderRows(); refreshAddSelect();
+    updateHdcpHint();
   } else {
     await reloadNewForSeason();
   }
@@ -958,7 +1104,7 @@ async function mpRebuildGesamt(seasonId) {
     const name = mpMonthName(meta.title);
     const full = await SVF.get(`/api/admin/standings/${meta.id}`);
     const rows = (full.rows || []).map(r => safeJson(r.valuesJson) || {})
-      .filter(v => v.spieler_in && !isNaN(mpNum(v.gesamt)));
+      .filter(v => v.spieler_in && mpPlayedScores(v).length);
     if (!rows.length) continue;
     monthsWithData.push(name);
     // Sieger des Monats = Platz 1 (Gleichstände sind dort bereits über das Handicap
@@ -976,7 +1122,11 @@ async function mpRebuildGesamt(seasonId) {
     }
     rows.forEach(v => {
       const a = agg[v.spieler_in] = agg[v.spieler_in] || { pins: 0, games: 0, tage: 0, punkte: 0, wins: 0, byMonth: {} };
-      a.pins += mpNum(v.gesamt); a.games += 3; a.tage += 1;
+      const played = mpPlayedScores(v);
+      // "Anz. Spiele" und der Schnitt zählen nur gespielte Spiele – so steht es
+      // auch in den vom Verein importierten Gesamtwertungen (27 von 27 Zeilen
+      // 2024/25). Starttage zählen dagegen jeden Antritt.
+      a.pins += played.reduce((x, n) => x + n, 0); a.games += played.length; a.tage += 1;
       a.punkte += (mpNum(v.punkte) || 0);
       a.byMonth[name] = (v.pins_inkl_hdcp || "").toString();
       if (v.spieler_in === winner) a.wins += 1;
@@ -998,6 +1148,12 @@ async function mpRebuildGesamt(seasonId) {
       schnitt: mpFmt2(avg),
       hdc_neu: String(mpHdcp(avg)),
       punkte: String(a.punkte),
+      // Punkte/Tag = Punkte je Starttag (Vereinsregel, bestätigt 2026-12-06): wer
+      // an einem Tag nur ein oder zwei Spiele macht, holt an diesem Tag ohnehin
+      // weniger Punkte – durch die gespielten Spiele zu teilen würde das ein
+      // zweites Mal bestrafen. (Die importierte Tabelle 2024/25 teilt bei den
+      // zwei Spielern mit unvollständigen Tagen durch Spiele/3; die Regel gilt
+      // trotzdem wie hier.)
       ppt: mpFmt2(a.punkte / a.tage),
       siege: a.wins > 0 ? String(a.wins) : "--"
     };

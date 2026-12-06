@@ -74,3 +74,54 @@ function formatDate(iso, withTime = false) {
 }
 
 function qs(name) { return new URLSearchParams(location.search).get(name); }
+
+// ============================================================================
+//  Saison-Fenster je Bereich
+//  Eine Saison heißt im Verein "2026/27", die Bereiche laufen darin aber
+//  unterschiedlich: der Liga-Spielbetrieb startet im Sommer (Spieltage ab ca.
+//  September), der Monatspokal läuft von Dezember bis November – die Pokale
+//  werden auf der Weihnachtsfeier übergeben, der Dezember gehört also schon
+//  zur neuen Saison. Deshalb wird die laufende Saison je Bereich aus dem Datum
+//  bestimmt und nicht allein aus dem Kennzeichen "aktuelle Saison" (das kann
+//  nur auf eine Saison zeigen und liegt zwischen September und November
+//  zwangsläufig für einen der beiden Bereiche falsch).
+//  Das Fenster dauert immer zwölf Monate ab dem Startmonat im Startjahr.
+// ============================================================================
+const SEASON_WINDOW_START_MONTH = {   // 0 = Januar
+  Monatspokal: 11,                    // Dez (Startjahr) – Nov (Startjahr + 1)
+  _default: 6                         // Jul (Startjahr) – Jun (Startjahr + 1)
+};
+
+// Startjahr einer Saison: "2026/27" -> 2026; ersatzweise aus dem Startdatum.
+function seasonStartYear(season) {
+  const m = String((season && season.name) || "").match(/(\d{4})/);
+  if (m) return Number(m[1]);
+  if (season && season.startDate) {
+    const d = new Date(season.startDate);
+    if (!isNaN(d)) return d.getFullYear();
+  }
+  return null;
+}
+
+// Erster Tag des Saison-Fensters eines Bereichs (null = Saison ohne Jahreszahl).
+function seasonWindowStart(season, type) {
+  const year = seasonStartYear(season);
+  if (year === null) return null;
+  const month = SEASON_WINDOW_START_MONTH[type] ?? SEASON_WINDOW_START_MONTH._default;
+  return new Date(year, month, 1);
+}
+
+// Die zum Stichtag (Standard: heute) laufende Saison eines Bereichs – sonst null.
+// Bei mehreren Treffern gewinnt die zuletzt begonnene Saison.
+function seasonForDate(seasons, type, date) {
+  const day = date || new Date();
+  let best = null, bestStart = null;
+  for (const s of seasons || []) {
+    const start = seasonWindowStart(s, type);
+    if (!start || start > day) continue;
+    const end = new Date(start.getFullYear() + 1, start.getMonth(), 1);   // exklusiv
+    if (day >= end) continue;
+    if (!bestStart || start > bestStart) { best = s; bestStart = start; }
+  }
+  return best;
+}

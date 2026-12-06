@@ -129,6 +129,10 @@
 /* Monatspokal-Editor: berechnete (nicht editierbare) Zellen + kompakte Zahlenfelder */
 .mp-table td.mp-calc { background: var(--color-bg-alt); text-align: center; color: var(--color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mp-table input.mp-num { text-align: center; font-variant-numeric: tabular-nums; }
+/* Automatisch ermitteltes Handicap. Wer selbst hineinschreibt, übernimmt die
+   Zeile – die Hervorhebung verschwindet dann. */
+.mp-table input.mp-auto { color: var(--color-muted); background: var(--color-bg-alt); }
+.mp-table input.mp-auto:focus { color: var(--color-text); background: transparent; }
 .mp-table input.mp-name { min-width: 9rem; }
 .mp-table th { white-space: nowrap; font-size: .82rem; }
 .mp-table td.rownum[data-calc="platz"] { font-weight: 600; color: var(--color-text); }

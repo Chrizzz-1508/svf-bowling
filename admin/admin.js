@@ -144,8 +144,20 @@ const RESOURCES = {
     reorderEntity: "seasons",
     columns: [
       { label: "Name", render: s => escapeHtml(s.name) },
-      { label: "Aktuell", render: s => tag(s.isCurrent, "Aktuell", "—") }
+      { label: "Aktuell", render: s => tag(s.isCurrent, "Aktuell", "—") },
+      // Welcher Bereich heute in dieser Saison spielt. "Aktuell" kann nur auf
+      // eine Saison zeigen und liegt zwischen Juli und November zwangsläufig
+      // für einen der beiden Bereiche falsch – deshalb diese Spalte.
+      {
+        label: "Läuft gerade", render: s => {
+          const alle = state.currentItems || [];
+          const bereiche = ["Liga", "Monatspokal"]
+            .filter(type => (seasonForDate(alle, type) || {}).id === s.id);
+          return bereiche.length ? escapeHtml(bereiche.join(" · ")) : "—";
+        }
+      }
     ],
+    note: "„Aktuell“ steuert nur Vorauswahlen. Welche Saison wirklich läuft, hängt am Bereich: die Liga spielt ab Juli in der neuen Saison, der Monatspokal wechselt erst im Dezember – die Pokale werden auf der Weihnachtsfeier übergeben, der Dezember gehört also schon zur neuen Saison, die bis November läuft.",
     onSaved: () => clearCache("seasons"),
     fields: [
       { name: "name", label: "Name", type: "text", required: true, hint: "z. B. 2025/26" },
@@ -558,7 +570,7 @@ async function renderResource(content, key) {
         <div class="spacer"></div>
         <span class="muted">${items.length} Einträge</span>
       </div>
-      ${res.note ? `<p class="muted">${escapeHtml(res.note)}</p>` : ""}
+      ${res.note ? `<p class="muted">${escapeHtml(typeof res.note === "function" ? res.note(items) : res.note)}</p>` : ""}
       ${res.reorderEntity && items.length > 1 ? `<p class="muted" style="font-size:.85rem">↕ Einträge per Drag&nbsp;&amp;&nbsp;Drop am Griff sortieren.</p>` : ""}
       ${items.length ? renderTable(res, items) : `<div class="empty">Noch keine Einträge. Lege den ersten an.</div>`}`;
     document.getElementById("new-btn").addEventListener("click", () => openForm(key, null));
