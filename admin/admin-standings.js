@@ -534,7 +534,7 @@ async function loadPresets() {
 
 // ============================================================================
 //  Monatspokal – geführter Monats-Editor + automatische Gesamtwertung
-//  (Regeln aus den Bestandsdaten verifiziert: HDCP = min(150, round((200−Ø)·0,8)·3))
+//  (HDCP = round((200−Ø)·2,4) aus den gespielten Spielen, ungedeckelt)
 // ============================================================================
 const MP_MONTHS = ["Dezember", "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November"];
 const MP_MONTH_ABBR = { Dezember: "Dez", Januar: "Jan", Februar: "Feb", "März": "Mär", April: "Apr", Mai: "Mai", Juni: "Jun", Juli: "Jul", August: "Aug", September: "Sep", Oktober: "Okt", November: "Nov" };
@@ -580,16 +580,18 @@ function mpFmt2(n) { return (Math.round(n * 100) / 100).toFixed(2).replace(".", 
 // Pro-Spiel-Handicap zwischenrunden!). An den Spielzetteln + Online-Monatsdaten
 // verifiziert (Sabrina/Udo, u. a. Juni 133, Jan 176, März 146). Ungedeckelt.
 function mpHdcpRaw(avg) { return Math.max(0, Math.round((200 - avg) * 2.4)); }
-// "Handicap aktuell" der Gesamtwertung rechnet anders als das Monats-HDCP: hier
-// wird das Pro-Spiel-Handicap gerundet und dann mal drei genommen, und zwar aus
-// dem angezeigten (auf zwei Stellen gerundeten) Schnitt; gedeckelt bei 150.
-// An allen fünf vom Verein selbst gepflegten Gesamtwertungen bestätigt
-// (2018/19 bis 2024/25: 117 von 117 Zeilen) – die direkte Formel oben trifft
-// dort nur 16 von 27 Zeilen, in den Monatstabellen dagegen 184 von 187.
-function mpHdcp(avg) {
-  const schnitt = Math.round(avg * 100) / 100;
-  return Math.min(150, Math.max(0, Math.round((200 - schnitt) * 0.8)) * 3);
-}
+// "Handicap aktuell" der Gesamtwertung = das Handicap für den nächsten Monat,
+// also dieselbe Rechnung wie oben über alle bisher gespielten Pins der Saison –
+// nur am Ende gerundet. So steht es in der Excel-Vorlage des Sportwarts (Stand
+// 21.06.2026), Spalte "Handicapberechnung nächster Monat":
+//   =RUNDEN(((Gesamtpins/Spiele − 200) × −0,8) × 3; 0), negativ → 0
+// Die mal drei steht INNERHALB der Rundung; deshalb darf das Pro-Spiel-Handicap
+// nicht zwischengerundet werden (Beispiel 463 Pins aus 3 Spielen: 110, nicht 111).
+// Ungedeckelt wie das Monats-Handicap (Entscheidung 26.12.2026): die alten, vom
+// Verein selbst gepflegten Gesamtwertungen bis 2024/25 deckeln diese Spalte zwar
+// bei 150, die Excel-Vorlage kennt aber keinen Deckel – und sonst stünde in der
+// Gesamtübersicht ein anderer Wert als im Monat.
+const mpHdcp = mpHdcpRaw;
 
 // Die an einem Spieltag tatsächlich gespielten Ergebnisse. Als gespielt gilt nur
 // ein Spiel mit einem Ergebnis über 0 – "0", "-" und leer bedeuten "nicht
