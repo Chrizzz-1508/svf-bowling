@@ -842,7 +842,7 @@ function initImageFields(scope) {
 async function openImageLibrary(onPick) {
   const body = `
     <div class="toolbar">
-      <label class="btn btn-sm">Bild hochladen<input type="file" accept="image/*" id="lib-upload" hidden></label>
+      <label class="btn btn-sm">Bilder hochladen<input type="file" accept="image/*" id="lib-upload" multiple hidden></label>
       <span class="muted" id="lib-status"></span>
     </div>
     <div class="img-lib" id="lib-grid"><div class="loader"><div class="spinner"></div></div></div>`;
@@ -858,10 +858,13 @@ async function openImageLibrary(onPick) {
     grid.querySelectorAll(".pick").forEach(p => p.addEventListener("click", () => { onPick(Number(p.dataset.id)); closeModal(); }));
   }
   m.querySelector("#lib-upload").addEventListener("change", async e => {
-    const file = e.target.files[0]; if (!file) return;
-    m.querySelector("#lib-status").textContent = "Lädt hoch…";
-    try { await uploadImage(file); m.querySelector("#lib-status").textContent = ""; await refresh(); }
-    catch (err) { m.querySelector("#lib-status").textContent = err.message; }
+    const files = Array.from(e.target.files || []); if (!files.length) return;
+    const status = m.querySelector("#lib-status");
+    const res = await uploadImages(files, null, (done, total, name) =>
+      status.textContent = name ? uploadProgressText(done, total, name) : "");
+    status.textContent = res.failed.length ? uploadSummary(res) : "";
+    e.target.value = "";   // dieselbe Auswahl soll erneut möglich sein
+    await refresh();
   });
   refresh();
 }
@@ -871,6 +874,32 @@ function uploadImage(file, albumId) {
   fd.append("file", file);
   if (albumId) fd.append("albumId", albumId);
   return SVF.send("POST", "/api/admin/images", fd, true);
+}
+// Mehrere Dateien auf einmal: das Backend nimmt eine Datei je Anfrage, also
+// werden sie nacheinander geschickt – nacheinander statt gleichzeitig, damit
+// große Videoclips sich nicht gegenseitig ausbremsen und der Fortschritt
+// stimmt. Eine Datei, die nicht durchgeht (zu groß, falscher Typ), stoppt die
+// übrigen nicht; am Ende steht, welche gefehlt haben.
+async function uploadImages(files, albumId, onProgress) {
+  const list = Array.from(files || []);
+  const failed = [];
+  let done = 0;
+  for (let i = 0; i < list.length; i++) {
+    const file = list[i];
+    if (onProgress) onProgress(i, list.length, file.name);
+    try { await uploadImage(file, albumId); done++; }
+    catch (err) { failed.push(`${file.name}: ${err.message}`); }
+  }
+  if (onProgress) onProgress(list.length, list.length, null);
+  return { done, total: list.length, failed };
+}
+function uploadProgressText(index, total, name) {
+  return total > 1 ? `Lädt hoch … ${index + 1} von ${total}: ${name}` : "Lädt hoch …";
+}
+// Rückmeldung nach dem Hochladen – bei mehreren Dateien mit Anzahl.
+function uploadSummary(res) {
+  const ok = res.total === 1 ? "Hochgeladen." : `${res.done} von ${res.total} hochgeladen.`;
+  return res.failed.length ? `${ok} Nicht möglich: ${res.failed.join(" · ")}` : ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -882,12 +911,13 @@ async function renderImagesSection(content) {
     const albumOpts = `<option value="">– kein Album –</option>` + albums.map(a => `<option value="${a.id}">${escapeHtml(a.title)}</option>`).join("");
     content.innerHTML = `
       <div class="toolbar">
-        <label class="btn">+ Bild/Video hochladen<input type="file" accept="image/*,video/*" id="up" hidden></label>
+        <label class="btn">+ Bilder/Videos hochladen<input type="file" accept="image/*,video/*" id="up" multiple hidden></label>
         <label class="field" style="margin:0">Hochladen in Album:
           <select id="up-album" style="margin-left:.4rem">${albumOpts}</select></label>
+        <span class="muted" id="up-status"></span>
         <div class="spacer"></div><span class="muted">${imgs.length} Medien</span>
       </div>
-      <p class="hint" style="margin:-.4rem 0 1rem">Bilder bis 15 MB, Videoclips bis 64 MB. Für lange Videos lieber einen Bericht mit YouTube-Link nutzen.</p>
+      <p class="hint" style="margin:-.4rem 0 1rem">Mehrere Dateien lassen sich auf einmal auswählen (im Dateidialog mit Strg bzw. Umschalt). Bilder bis 15 MB, Videoclips bis 64 MB. Für lange Videos lieber einen Bericht mit YouTube-Link nutzen.</p>
       <div class="gallery-grid" id="imgs">${imgs.map(i => {
         const url = SVF.imageUrl(i.id);
         const isVideo = (i.contentType || "").startsWith("video/");
@@ -911,10 +941,13 @@ async function renderImagesSection(content) {
       el.addEventListener("click", () => openAdminLightbox(el.dataset.zoom, false)));
 
     content.querySelector("#up").addEventListener("change", async e => {
-      const file = e.target.files[0]; if (!file) return;
+      const files = Array.from(e.target.files || []); if (!files.length) return;
       const albumId = content.querySelector("#up-album").value || null;
-      try { await uploadImage(file, albumId); toast("Hochgeladen."); go("images"); }
-      catch (err) { toast(err.message, "err"); }
+      const status = content.querySelector("#up-status");
+      const res = await uploadImages(files, albumId, (done, total, name) =>
+        status.textContent = name ? uploadProgressText(done, total, name) : "");
+      toast(uploadSummary(res), res.failed.length ? "err" : "ok");
+      go("images");
     });
     content.querySelectorAll("[data-album]").forEach(sel => sel.addEventListener("change", async () => {
       try { await SVF.send("PUT", `/api/admin/images/${sel.dataset.album}`, { albumId: sel.value ? Number(sel.value) : 0 }); toast("Album aktualisiert."); }
